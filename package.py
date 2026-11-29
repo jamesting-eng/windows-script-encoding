@@ -31,7 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PKG_NAME = "windows-script-encoding"
-VERSION = "1.35.2"
+VERSION = "2.0.0"
 DIST_SRC = ROOT / "dist" / PKG_NAME  # Chinese ShipHub-ready copy
 
 # Gate 1 checks every field against its OWN expected type. A whole-block test
@@ -277,6 +277,42 @@ def validate() -> None:
     # check is the cheaper companion: it catches a single mirrored entry going
     # missing, which the history check alone would not notice.
     gate5(root_text, dist_text)
+
+    # ---- gate 6: the pre-flight system itself must be present and runnable.
+    # v2.0 changed HOW this skill is used (before the action). A usage-model
+    # change that ships without its checklist and gate silently reverts to the
+    # old read-after-failure behaviour, so make the new mechanism a release
+    # precondition. This gate is additive: nothing above is relaxed.
+    gate = ROOT / "scripts" / "preflight_gate.py"
+    assert gate.exists(), "GATE6 FAIL: scripts/preflight_gate.py missing"
+    gate_bytes = gate.read_bytes()
+    dist_gate = DIST_SRC / "scripts" / "preflight_gate.py"
+    assert dist_gate.exists(), (
+        "GATE6 FAIL: dist copy of preflight_gate.py missing — the shipped zip "
+        "would document a command that is not in the package"
+    )
+    assert dist_gate.read_bytes() == gate_bytes, (
+        "GATE6 FAIL: dist preflight_gate.py differs from the source copy"
+    )
+    assert all(b < 128 for b in gate_bytes), (
+        "GATE6 FAIL: preflight_gate.py is not pure ASCII"
+    )
+    for label, text in (("root", root_text), ("dist", dist_text)):
+        assert "60-second pre-flight" in text or "60 秒开工前检查" in text, (
+            f"GATE6 FAIL: {label} SKILL.md missing the pre-flight card"
+        )
+        assert "preflight_gate.py" in text, (
+            f"GATE6 FAIL: {label} SKILL.md does not point at the gate"
+        )
+    # Exercise the gate's own self-test: a gate nobody has watched pass on the
+    # release path is a gate that may be broken while everything else is green.
+    import subprocess
+    import sys
+    proc = subprocess.run([sys.executable, str(gate), "--self-test"],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        "GATE6 FAIL: preflight_gate.py --self-test failed: " + proc.stdout + proc.stderr
+    )
 
 
 def _manifest_version(path: Path) -> str:
