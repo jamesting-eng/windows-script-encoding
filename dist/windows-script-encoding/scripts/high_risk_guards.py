@@ -29,6 +29,7 @@ Usage:
   python high_risk_guards.py argparse-choice <script>
   python high_risk_guards.py cross-copy <fileA> <fileB> --prefix PREFIX
   python high_risk_guards.py py-compile <script>
+  python high_risk_guards.py json-patch-table <table.json> --targets <dir1|dir2> --keys f,o,n
   python high_risk_guards.py --self-test
 """
 import argparse
@@ -57,6 +58,7 @@ GUARDS = {
     "argparse-choice": "a --flag is both a positional choice and a declared option",
     "cross-copy": "a list row present in one language copy is missing in another",
     "py-compile": "a CJK literal closed by a stray ASCII quote fails only at compile time",
+    "json-patch-table": "a hand-written JSON patch/anchor table has bad keys, broken JSON or anchors that do not match the target",
 }
 
 
@@ -352,11 +354,27 @@ def cross_copy(text_a, text_b, prefix):
     """
     if not prefix:
         return _result(False, ["cross-copy needs --prefix"])
+    # v7.0: enforce the precondition. This guard compares RAW text, so it can
+    # only be used on byte-identical anchors. Pointing it at translated copies
+    # produced a false red with hundreds of meaningless diff lines ([234]).
+    def cjk_lines(t):
+        return sum(1 for line in t.splitlines()
+                   if any('\u4e00' <= ch <= '\u9fff' for ch in line))
+    ca, cb = cjk_lines(text_a), cjk_lines(text_b)
+    la, lb = max(1, len(text_a.splitlines())), max(1, len(text_b.splitlines()))
+    ra, rb = ca / la, cb / lb
+    if abs(ra - rb) > 0.25 and max(ra, rb) > 0.10:
+        return _result(False, [
+            "PRECONDITION FAIL: anchors look like translated copies (CJK line ratio %.2f vs %.2f)." % (ra, rb),
+            "cross-copy compares raw text and needs byte-identical anchors; use identical source files",
+            "or an index-by-index semantic check instead."])
     def rows(t):
         return set(line.rstrip() for line in t.splitlines() if line.startswith(prefix))
     a, b = rows(text_a), rows(text_b)
     findings = ["row missing from copy B: " + r[:110] for r in sorted(a - b)]
     findings += ["row missing from copy A: " + r[:110] for r in sorted(b - a)]
+    if len(findings) > 15:
+        findings = findings[:15] + ["... and %d more row differences (truncated)" % (len(findings) - 15)]
     return _result(not findings, findings)
 
 
@@ -384,6 +402,71 @@ def py_compile_check(text, name):
                 os.remove(p)
             except OSError:
                 pass
+
+
+# ---- json-patch-table: a hand-written JSON patch/anchor table ----
+# v8.0 [236]: an unguarded machine-readable data file is a blind spot.
+# Guard a replace-pairs table: parseable JSON, exact key set on every record,
+# and each old anchor occurring exactly once in its target file.
+_PATCH_DEFAULT_KEYS = ("f", "o", "n")
+
+
+def json_patch_table(table_text, targets_text, keys_text=""):
+    """Validate a JSON replace-pairs table before applying it.
+
+    table_text: the raw JSON of the table (a list of objects).
+    targets_text: pipe-separated roots; a record's 'f' is resolved against
+                  them in order (absolute paths used as-is).
+    keys_text: comma-separated required key set; defaults to f,o,n.
+    """
+    required = tuple(k.strip() for k in keys_text.split(",") if k.strip()) or _PATCH_DEFAULT_KEYS
+    want = set(required)
+    findings = []
+    try:
+        data = json.loads(table_text)
+    except Exception as exc:
+        return _result(False, ["table is not valid JSON: " + str(exc)[:120]])
+    if not isinstance(data, list):
+        return _result(False, ["table root must be a list, got " + type(data).__name__])
+    if not data:
+        return _result(False, ["table has no records"])
+    roots = [r for r in targets_text.split("|") if r.strip()]
+    for i, rec in enumerate(data):
+        if not isinstance(rec, dict):
+            findings.append("record %d: not an object (%s)" % (i, type(rec).__name__))
+            continue
+        got = set(rec.keys())
+        if got != want:
+            findings.append("record %d: keys %s != required %s" % (
+                i, sorted(got), sorted(want)))
+            continue
+        f, o, n = rec.get("f"), rec.get("o"), rec.get("n")
+        if not isinstance(f, str) or not f:
+            findings.append("record %d: 'f' must be a non-empty path" % i)
+            continue
+        if not isinstance(o, str) or not o:
+            findings.append("record %d: 'o' must be a non-empty anchor" % i)
+            continue
+        if not isinstance(n, str):
+            findings.append("record %d: 'n' must be a string" % i)
+            continue
+        if o == n:
+            findings.append("record %d: no-op (o == n)" % i)
+        resolved = f if os.path.isabs(f) else next(
+            (os.path.join(r, f) for r in roots if os.path.isfile(os.path.join(r, f))), "")
+        if not resolved or not os.path.isfile(resolved):
+            findings.append("record %d: target not found: %s" % (i, f))
+            continue
+        try:
+            content = _read(resolved)
+        except Exception as exc:
+            findings.append("record %d: cannot read %s: %s" % (i, f, str(exc)[:80]))
+            continue
+        count = content.count(o)
+        if count != 1:
+            findings.append("record %d: anchor occurs %d times in %s (want exactly 1): %s" % (
+                i, count, f, repr(o[:60])))
+    return _result(not findings, findings)
 
 
 # ---- recurrence: count a trap; second hit forces promotion ----
@@ -542,6 +625,10 @@ def self_test():
         f.write("| `scripts/a.py` | x |\n")
     check("cross-copy green", cross_copy(_read(good), _read(good), "| `scripts/")["ok"])
     check("cross-copy red", not cross_copy(_read(good), _read(bad), "| `scripts/")["ok"])
+    translated = "\u4e2d\u6587\u884c " + _read(good)
+    pre = cross_copy(_read(good), translated, "| `scripts/")
+    check("cross-copy refuses translated anchors with precondition",
+          (not pre["ok"]) and any("PRECONDITION FAIL" in f for f in pre["findings"]))
 
     with open(good, "w", encoding="utf-8") as f:
         f.write("msg = 'ok'\nprint(msg)\n")
@@ -549,6 +636,32 @@ def self_test():
         f.write('msg = "CJK"bad"quote"\n')
     check("py-compile green", py_compile_check(_read(good), "good.py")["ok"])
     check("py-compile red", not py_compile_check(_read(bad), "bad.py")["ok"])
+
+    import tempfile as _tf
+    _d = _tf.mkdtemp(prefix="hrg-patch-")
+    _tdir = os.path.join(_d, "targets")
+    os.makedirs(_tdir, exist_ok=True)
+    _tf_path = os.path.join(_tdir, "doc.md")
+    with open(_tf_path, "w", encoding="utf-8") as f:
+        f.write("line one\nold-anchor-value here\nline three\n")
+    _good_tbl = os.path.join(_d, "good.json")
+    with open(_good_tbl, "w", encoding="utf-8") as f:
+        json.dump([{"f": "doc.md", "o": "old-anchor-value", "n": "new-value"}], f)
+    _bad_tbl = os.path.join(_d, "bad.json")
+    with open(_bad_tbl, "w", encoding="utf-8") as f:
+        json.dump([{"f": "doc.md", "o": "MISSING-ANCHOR", "n": "x"}], f)
+    _typo_tbl = os.path.join(_d, "typo.json")
+    with open(_typo_tbl, "w", encoding="utf-8") as f:
+        bad_rec = {"f": "doc.md", "o": "old-anchor-value", "n": "x"}
+        bad_rec.pop("n")
+        json.dump([bad_rec], f)
+    _broken_tbl = os.path.join(_d, "broken.json")
+    with open(_broken_tbl, "w", encoding="utf-8") as f:
+        f.write('[{"f":"doc.md","o":"a"b","n":"c"}]')
+    check("json-patch-table green", json_patch_table(_read(_good_tbl), _tdir)["ok"])
+    check("json-patch-table red missing anchor", not json_patch_table(_read(_bad_tbl), _tdir)["ok"])
+    check("json-patch-table red key typo", not json_patch_table(_read(_typo_tbl), _tdir)["ok"])
+    check("json-patch-table red broken json", not json_patch_table(_read(_broken_tbl), _tdir)["ok"])
 
     ok = all(v for _, v in cases)
     for name, v in cases:
@@ -575,6 +688,8 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--prefix", default="")
     ap.add_argument("--evidence", default="")
+    ap.add_argument("--targets", default="")
+    ap.add_argument("--keys", default="")
     args = ap.parse_args()
 
     if args.self_test or args.cmd == "--self-test":
@@ -618,14 +733,23 @@ def main():
         res = cross_copy(_read(args.files[0]), _read(args.files[1]), args.prefix)
     elif cmd == "py-compile":
         res = py_compile_check(_read(args.files[0]), args.files[0])
+    elif cmd == "json-patch-table":
+        res = json_patch_table(_read(args.files[0]), args.targets, args.keys)
     else:
         print("use --list / --self-test / one of: " + ", ".join(GUARDS))
         return 2
 
-    if args.evidence and res["ok"]:
+    # v7.0: a RED run is evidence too. Writing only on success let a failed
+    # guard vanish when the evidence file was recreated for a retry, which
+    # turned auto-capture into self-judgment ([235]). Always append a record;
+    # preflight refuses to sign off until every RED is dispositioned.
+    if args.evidence:
         rec = {"guard": cmd,
                "target": ",".join(os.path.basename(f) for f in args.files),
-               "ok": bool(res["ok"]), "ts": int(time.time())}
+               "ok": bool(res["ok"]),
+               "findings": list(res.get("findings", [])),
+               "disposition": "",
+               "ts": int(time.time())}
         with open(args.evidence, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, sort_keys=True) + "\n")
 

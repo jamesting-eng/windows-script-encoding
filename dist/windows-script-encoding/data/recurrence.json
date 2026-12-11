@@ -2,21 +2,46 @@
   "hits": {
     "anchor_order": 1,
     "argparse_dual_role": 1,
+    "ascii_overlap_cjk": 1,
     "bash_regex_escape": 1,
+    "capture_policy_only": 1,
+    "checker_token_scope": 1,
     "cjk_quote": 1,
     "cmd_text": 2,
+    "cross_copy_anchor": 1,
     "cross_copy_drift": 1,
     "dist_pycache": 2,
+    "drift_shipped_unfixed": 1,
+    "evidence_fail_erasure": 1,
+    "http_error_subclass": 1,
+    "json_patch_table": 1,
     "missing_import": 1,
-    "token_substring": 1
+    "nested_dist_path": 1,
+    "selftest_bad_fixture": 1,
+    "token_substring": 1,
+    "version_chain_runaway": 1,
+    "version_convergence_residue": 1,
+    "cli_arg_wiring": 1
   },
   "promoted": {
     "argparse_dual_role": true,
+    "ascii_overlap_cjk": true,
     "bash_regex_escape": true,
+    "capture_policy_only": true,
+    "checker_token_scope": true,
     "cjk_quote": true,
     "cmd_text": true,
+    "cross_copy_anchor": false,
     "cross_copy_drift": true,
     "dist_pycache": true,
-    "token_substring": true
+    "drift_shipped_unfixed": true,
+    "evidence_fail_erasure": false,
+    "json_patch_table": true,
+    "nested_dist_path": true,
+    "selftest_bad_fixture": true,
+    "token_substring": true,
+    "version_chain_runaway": true,
+    "version_convergence_residue": true,
+    "cli_arg_wiring": true
   }
 }

@@ -32,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PKG_NAME = "windows-script-encoding"
-VERSION = "5.1.0"
+VERSION = "6.0.0"
 DIST_SRC = ROOT / "dist" / PKG_NAME  # Chinese ShipHub-ready copy
 
 # Gate 1 checks every field against its OWN expected type. A whole-block test
@@ -375,6 +375,152 @@ def validate() -> None:
             f"GATE7 FAIL: {label} SKILL.md does not require the BEGIN/VERIFY-with-evidence artifact"
         )
 
+
+
+    # ---- gate 8: auto-capture must leave a trace (v6.0.0).
+    # v6.0 made "capture new traps" a policy but guards wrote evidence only on
+    # success, so a RED run could be re-labelled "misuse" and the evidence file
+    # recreated. A usage-model/enforcement change that ships without its
+    # mechanism silently reverts to self-judgment. Additive: nothing relaxed.
+    for token in ("undisposed RED guard", "--dispose", "dispose_evidence"):
+        assert token in pf_src, (
+            "GATE8 FAIL: preflight_gate.py cannot settle RED evidence (%s)" % token
+        )
+    for token in ('"disposition": ""', "if args.evidence:"):
+        assert token in guards_src, (
+            "GATE8 FAIL: high_risk_guards.py does not record RED runs (%s)" % token
+        )
+    assert "PRECONDITION FAIL" in guards_src, (
+        "GATE8 FAIL: cross-copy does not refuse translated anchors"
+    )
+    for label, text in (("root", root_text), ("dist", dist_text)):
+        for token in ("[234]", "[235]", "v6.0.0", "--dispose"):
+            assert token in text, (
+                "GATE8 FAIL: %s SKILL.md missing v6.0 auto-capture mechanism (%s)" % (label, token)
+            )
+    proc4 = subprocess.run([sys.executable, str(preflight), "--self-test"],
+                           capture_output=True, text=True)
+    assert proc4.returncode == 0, (
+        "GATE8 FAIL: preflight RED-disposition self-test failed: " + proc4.stdout + proc4.stderr
+    )
+
+
+
+    # ---- gate 9: artifact-coverage mechanism must ship (v6.0.0, [236]).
+    # A guard list that covers only scripts leaves hand-written data files
+    # unguarded; auto-capture then cannot see traps in that artifact class.
+    for name in ("json-patch-table",):
+        assert ('"%s"' % name) in guards_src, (
+            "GATE9 FAIL: machine guard '%s' not declared in high_risk_guards.py" % name
+        )
+    # Common tokens (entry id, version) must be in BOTH copies.
+    for label, text in (("root", root_text), ("dist", dist_text)):
+        for token in ("[236]", "v6.0.0"):
+            assert token in text, (
+                "GATE9 FAIL: %s SKILL.md missing v6.0 artifact-coverage mechanism (%s)" % (label, token)
+            )
+    # Language tokens belong to their own copy (root=EN, dist=ZH). Requiring
+    # both in both copies is a checker-scope error ([211]/[214]), not bad data.
+    for label, text, token in (("root", root_text, "Guard-coverage precondition"),
+                               ("dist", dist_text, "守卫覆盖面前提")):
+        assert token in text, (
+            "GATE9 FAIL: %s SKILL.md missing v6.0 artifact-coverage mechanism (%s)" % (label, token)
+        )
+    proc5 = subprocess.run([sys.executable, str(guards), "--self-test"],
+                           capture_output=True, text=True)
+    assert proc5.returncode == 0, (
+        "GATE9 FAIL: high_risk_guards self-test after adding artifact guard: " + proc5.stdout + proc5.stderr
+    )
+
+    # ---- gate 10: the v6.0.0 convergence itself must ship ([237]-[242]).
+    # A batch of fixes that only edit prose can pass gates 1-9 while the actual
+    # mechanism (capture declaration, drift repair, version convergence) is
+    # missing from the packaged copies. Additive: nothing above is relaxed.
+    for label, text in (("root", root_text), ("dist", dist_text)):
+        for token in ("[237]", "[238]", "[239]", "[240]", "[241]", "[242]", "[243]", "[244]"):
+            assert token in text, (
+                "GATE10 FAIL: %s SKILL.md missing v6.0 trap %s" % (label, token)
+            )
+        # Version convergence: exactly one v6.0 release line, no live 7.x/8.x.
+        v6_lines = [l for l in text.splitlines()
+                    if l.startswith("- **v6.0.0**: ") or l.startswith("- **v6.0.0**：")]
+        assert len(v6_lines) == 1, (
+            "GATE10 FAIL: %s must have exactly one folded v6.0 release line" % label
+        )
+        stray = [l for l in text.splitlines()
+                 if l.startswith("- **v7.0") or l.startswith("- **v8.0")]
+        assert not stray, "GATE10 FAIL: %s still declares a v7/v8 release line" % label
+        assert "| 7.x |" not in text, (
+            "GATE10 FAIL: %s era map still carries a 7.x row" % label
+        )
+        # [244]: declared-field gates cannot see ordinary-text residue left by
+        # a version-chain convergence. Sweep the surfaces that drifted here.
+        residue = re.search(r"v[78]\.0", text)
+        assert residue is None, (
+            "GATE10 FAIL: %s SKILL.md still carries draft-version residue %s" %
+            (label, residue.group(0) if residue else "")
+        )
+        for stale in ("Local update only, not published.", "仅本地更新，未发布。"):
+            assert stale not in v6_lines[0], (
+                "GATE10 FAIL: %s v6.0.0 release line still says unpublished" % label
+            )
+    # capture-declaration mechanism must be present in BOTH script copies.
+    for label, src in (("root", pf_src), ("dist", DIST_SRC / "scripts" / "preflight_gate.py")):
+        body = src.read_text(encoding="utf-8") if hasattr(src, "read_text") else src
+        for token in ("--capture", "capture declaration required", "no capture declaration"):
+            assert token in body, (
+                "GATE10 FAIL: %s preflight_gate.py missing capture mechanism (%s)" % (label, token)
+            )
+        residue = re.search(r"v[78]\.0", body)
+        assert residue is None, (
+            "GATE10 FAIL: %s preflight_gate.py still carries draft-version residue %s" %
+            (label, residue.group(0) if residue else "")
+        )
+    # The two historical read_when drifts must not come back: check same-index
+    # semantic anchors using a real YAML parse of both frontmatters.
+    try:
+        import yaml
+    except ImportError as exc:
+        raise AssertionError("GATE10 FAIL: PyYAML unavailable - hard stop: " + str(exc))
+    en_fm = yaml.safe_load(_frontmatter(ROOT / "SKILL.md"))
+    zh_fm = yaml.safe_load(_frontmatter(DIST_SRC / "SKILL.md"))
+    en_rw = en_fm["read_when"]
+    zh_rw = zh_fm["read_when"]
+    assert len(en_rw) == len(zh_rw) == 282, (
+        "GATE10 FAIL: read_when parity must be 282/282, got %d/%d" %
+        (len(en_rw), len(zh_rw))
+    )
+    for idx, token in ((6, "i18n"), (18, "EdgeOne"), (84, "抽模块"),
+                       (128, "导出视频")):
+        assert token in zh_rw[idx], (
+            "GATE10 FAIL: ZH read_when[%d] drifted back (missing %s)" % (idx, token)
+        )
+    for idx, token in ((6, "i18n"), (18, "EdgeOne"), (84, "module"), (128, "video")):
+        assert token in en_rw[idx], (
+            "GATE10 FAIL: EN read_when[%d] anchor lost (missing %s)" % (idx, token)
+        )
+    proc6 = subprocess.run([sys.executable, str(preflight), "--self-test"],
+                           capture_output=True, text=True)
+    assert proc6.returncode == 0, (
+        "GATE10 FAIL: preflight capture self-test: " + proc6.stdout + proc6.stderr
+    )
+    # [243]: prove the CLI entry point actually wires --capture through to
+    # begin(), not just the inner function the self-test calls directly.
+    import tempfile as _tf
+    _cli_dir = _tf.mkdtemp(prefix="wse-cli-")
+    _cli_art = str(Path(_cli_dir) / "begin.json")
+    _base = [sys.executable, str(preflight), "--begin", "skill",
+             "--target", str(ROOT), "--out", _cli_art]
+    _missing = subprocess.run(_base, capture_output=True, text=True)
+    assert _missing.returncode == 2, (
+        "GATE10 FAIL: CLI BEGIN without --capture must refuse ([243])"
+    )
+    _present = subprocess.run(_base + ["--capture", "none"],
+                              capture_output=True, text=True)
+    assert _present.returncode == 0 and '"none": true' in Path(_cli_art).read_text(encoding="utf-8"), (
+        "GATE10 FAIL: CLI BEGIN with --capture must persist the declaration ([243]): "
+        + _present.stdout + _present.stderr
+    )
 
 def _manifest_version(path: Path) -> str:
     for line in path.read_text(encoding="utf-8").splitlines():
