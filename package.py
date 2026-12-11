@@ -6,7 +6,7 @@ Usage:  python package.py [--verbose]
                                        # gate 5 goes red on a missing release/entry
 
 What it does:
-  1. Runs five gates (see validate()) before touching the zip.
+  1. Runs seven gates (see validate()) before touching the zip.
   2. Zips all skill files under a `windows-script-encoding/` prefix (SkillHub
      expects a folder-wrapped package), excluding repo/runtime artifacts.
   3. Re-opens the zip it just wrote and checks every member against dist/ byte
@@ -24,6 +24,7 @@ frontmatter ships twice. Set PYTHONPATH to the directory that holds it.
 
 Run from the repo root.
 """
+import json
 import re
 import sys
 import zipfile
@@ -31,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PKG_NAME = "windows-script-encoding"
-VERSION = "2.0.1"
+VERSION = "5.1.0"
 DIST_SRC = ROOT / "dist" / PKG_NAME  # Chinese ShipHub-ready copy
 
 # Gate 1 checks every field against its OWN expected type. A whole-block test
@@ -313,6 +314,66 @@ def validate() -> None:
     assert proc.returncode == 0, (
         "GATE6 FAIL: preflight_gate.py --self-test failed: " + proc.stdout + proc.stderr
     )
+
+    # ---- gate 7: the prevention system must be present, proved and used.
+    # v4.0 changed the mechanism from "read the card" to "write a BEGIN artifact
+    # before the first edit and VERIFY it at sign-off". A usage-model change
+    # that ships without its guards silently reverts to an encyclopedia.
+    guards = ROOT / "scripts" / "high_risk_guards.py"
+    dist_guards = DIST_SRC / "scripts" / "high_risk_guards.py"
+    assert guards.exists() and dist_guards.exists(), (
+        "GATE7 FAIL: high_risk_guards.py missing from root or dist"
+    )
+    guards_bytes = guards.read_bytes()
+    assert dist_guards.read_bytes() == guards_bytes, (
+        "GATE7 FAIL: dist high_risk_guards.py differs from the source copy"
+    )
+    assert all(b < 128 for b in guards_bytes), (
+        "GATE7 FAIL: high_risk_guards.py is not pure ASCII"
+    )
+    proc2 = subprocess.run([sys.executable, str(guards), "--self-test"],
+                           capture_output=True, text=True)
+    assert proc2.returncode == 0, (
+        "GATE7 FAIL: high_risk_guards.py --self-test failed: " + proc2.stdout + proc2.stderr
+    )
+    # v5.0: the four new machine guards must be declared, present in both
+    # copies, and proved by the guard suite itself (red AND green cases).
+    guards_src = guards.read_text(encoding="utf-8")
+    for name in ("token-count", "argparse-choice", "cross-copy", "py-compile"):
+        assert ('"%s"' % name) in guards_src, (
+            "GATE7 FAIL: machine guard '%s' not declared in high_risk_guards.py" % name
+        )
+    # preflight must enforce guard evidence, not just check-in artifacts.
+    preflight = ROOT / "scripts" / "preflight_gate.py"
+    dist_preflight = DIST_SRC / "scripts" / "preflight_gate.py"
+    assert preflight.exists() and dist_preflight.exists(), (
+        "GATE7 FAIL: preflight_gate.py missing from root or dist"
+    )
+    assert preflight.read_bytes() == dist_preflight.read_bytes(), (
+        "GATE7 FAIL: dist preflight_gate.py differs from the source copy"
+    )
+    pf_src = preflight.read_text(encoding="utf-8")
+    for token in ("--guards", "--evidence", "no passing evidence"):
+        assert token in pf_src, (
+            "GATE7 FAIL: preflight_gate.py does not enforce guard evidence (%s)" % token
+        )
+    proc3 = subprocess.run([sys.executable, str(preflight), "--self-test"],
+                           capture_output=True, text=True)
+    assert proc3.returncode == 0, (
+        "GATE7 FAIL: preflight_gate.py --self-test failed: " + proc3.stdout + proc3.stderr
+    )
+    ledger = ROOT / "data" / "recurrence.json"
+    assert ledger.exists(), "GATE7 FAIL: data/recurrence.json missing"
+    rec = json.loads(ledger.read_text(encoding="utf-8"))
+    for trap in ("cmd_text", "dist_pycache", "token_substring", "argparse_dual_role",
+                 "cjk_quote", "cross_copy_drift", "bash_regex_escape"):
+        assert rec.get("promoted", {}).get(trap), (
+            "GATE7 FAIL: recurrence '%s' reached MUST_PROMOTE but is not promoted" % trap
+        )
+    for label, text in (("root", root_text), ("dist", dist_text)):
+        assert "--begin" in text and "--verify" in text and "--evidence" in text, (
+            f"GATE7 FAIL: {label} SKILL.md does not require the BEGIN/VERIFY-with-evidence artifact"
+        )
 
 
 def _manifest_version(path: Path) -> str:

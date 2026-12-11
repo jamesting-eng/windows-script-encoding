@@ -1,0 +1,22 @@
+{
+  "hits": {
+    "anchor_order": 1,
+    "argparse_dual_role": 1,
+    "bash_regex_escape": 1,
+    "cjk_quote": 1,
+    "cmd_text": 2,
+    "cross_copy_drift": 1,
+    "dist_pycache": 2,
+    "missing_import": 1,
+    "token_substring": 1
+  },
+  "promoted": {
+    "argparse_dual_role": true,
+    "bash_regex_escape": true,
+    "cjk_quote": true,
+    "cmd_text": true,
+    "cross_copy_drift": true,
+    "dist_pycache": true,
+    "token_substring": true
+  }
+}
